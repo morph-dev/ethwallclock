@@ -6,8 +6,7 @@ import (
 )
 
 type EthereumBeaconChain struct {
-	slots  *DefaultSlotCreator
-	epochs *DefaultEpochCreator
+	schedule *Schedule
 
 	mu                    sync.RWMutex
 	epochChangedCallbacks []func(current Epoch)
@@ -19,10 +18,15 @@ type EthereumBeaconChain struct {
 	stopped bool
 }
 
-func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, slotsPerEpoch uint64) *EthereumBeaconChain {
+func NewEthereumBeaconChain(genesis time.Time, slotDuration time.Duration, slotsPerEpoch uint64) *EthereumBeaconChain {
+	return NewEthereumBeaconChainWithSchedule(NewSimpleSchedule(genesis, slotsPerEpoch, slotDuration))
+}
+
+func NewEthereumBeaconChainWithSchedule(
+	schedule Schedule,
+) *EthereumBeaconChain {
 	e := &EthereumBeaconChain{
-		slots:  NewDefaultSlotCreator(genesis, durationPerSlot),
-		epochs: NewDefaultEpochCreator(genesis, durationPerSlot, slotsPerEpoch),
+		schedule: &schedule,
 
 		epochChangedCallbacks: []func(current Epoch){},
 		slotChangedCallbacks:  []func(current Slot){},
@@ -34,6 +38,13 @@ func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, sl
 	}
 
 	go func() {
+		time.Sleep(time.Until(e.schedule.Genesis()))
+
+		slot, err := e.schedule.CurrentSlot()
+		if err != nil {
+			panic(err)
+		}
+
 		for {
 			select {
 			case <-e.slotCh:
@@ -41,18 +52,18 @@ func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, sl
 			case <-e.stopCh:
 				return
 			default:
-				slot := e.slots.Current()
-
 				time.Sleep(time.Until(slot.TimeWindow().End()))
 
-				slot = e.slots.Current()
+				slot, err = e.schedule.CurrentSlot()
+				if err != nil {
+					panic(err)
+				}
 
 				// Take a read lock and copy the callbacks.
 				e.mu.RLock()
 
 				if e.stopped {
 					e.mu.RUnlock()
-
 					return
 				}
 
@@ -69,6 +80,13 @@ func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, sl
 	}()
 
 	go func() {
+		time.Sleep(time.Until(e.schedule.Genesis()))
+
+		epoch, err := e.schedule.CurrentEpoch()
+		if err != nil {
+			panic(err)
+		}
+
 		for {
 			select {
 			case <-e.epochCh:
@@ -76,18 +94,18 @@ func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, sl
 			case <-e.stopCh:
 				return
 			default:
-				epoch := e.epochs.Current()
-
 				time.Sleep(time.Until(epoch.TimeWindow().End()))
 
-				epoch = e.epochs.Current()
+				epoch, err = e.schedule.CurrentEpoch()
+				if err != nil {
+					panic(err)
+				}
 
 				// Take a read lock and copy the callbacks.
 				e.mu.RLock()
 
 				if e.stopped {
 					e.mu.RUnlock()
-
 					return
 				}
 
@@ -107,25 +125,35 @@ func NewEthereumBeaconChain(genesis time.Time, durationPerSlot time.Duration, sl
 }
 
 func (e *EthereumBeaconChain) Now() (Slot, Epoch, error) {
-	slot := e.slots.Current()
-	epoch := e.epochs.Current()
+	slot, err := e.schedule.CurrentSlot()
+	if err != nil {
+		return Slot{}, Epoch{}, err
+	}
+
+	epoch, err := e.schedule.CurrentEpoch()
+	if err != nil {
+		return Slot{}, Epoch{}, err
+	}
 
 	return slot, epoch, nil
 }
 
 func (e *EthereumBeaconChain) FromTime(t time.Time) (Slot, Epoch, error) {
-	slot := e.slots.FromTime(t)
-	epoch := e.epochs.FromTime(t)
+	slot, err := e.schedule.SlotFromTime(t)
+	if err != nil {
+		return Slot{}, Epoch{}, err
+	}
+
+	epoch, err := e.schedule.EpochFromTime(t)
+	if err != nil {
+		return Slot{}, Epoch{}, err
+	}
 
 	return slot, epoch, nil
 }
 
-func (e *EthereumBeaconChain) Slots() *DefaultSlotCreator {
-	return e.slots
-}
-
-func (e *EthereumBeaconChain) Epochs() *DefaultEpochCreator {
-	return e.epochs
+func (e *EthereumBeaconChain) Schedule() *Schedule {
+	return e.schedule
 }
 
 func (e *EthereumBeaconChain) OnEpochChanged(callback func(current Epoch)) {
